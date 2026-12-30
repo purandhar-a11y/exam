@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Proctored Exam</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0f172a; color: #f8fafc; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; background: #1e293b; padding: 8px 16px; border-bottom: 1px solid #334155; gap: 10px; flex-wrap: wrap; }
+    .status-group { display: flex; gap: 10px; align-items: center; font-size: 13px; }
+    .pill { background: #334155; padding: 4px 10px; border-radius: 999px; }
+    .timer { font-size: 18px; font-weight: 700; color: #38bdf8; font-variant-numeric: tabular-nums; }
+    .timer.warn { color: #f87171; }
+    .remind-bar { background: #1d4ed8; color: #fff; text-align: center; font-size: 12px; padding: 5px 10px; font-weight: 600; }
+    .main { flex: 1; display: flex; overflow: hidden; }
+    iframe { flex: 1; width: 100%; height: 100%; border: none; background: #fff; }
+    .cam-pip { position: fixed; bottom: 14px; right: 14px; width: 160px; border-radius: 10px; overflow: hidden; border: 2px solid #38bdf8; background: #000; z-index: 50; }
+    .cam-pip video { width: 100%; display: block; transform: scaleX(-1); }
+    .cam-label { font-size: 11px; text-align: center; padding: 3px; background: #1e293b; }
+    .overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.97); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; overflow-y: auto; }
+    .modal { background: #1e293b; border: 1px solid #334155; border-radius: 14px; max-width: 500px; width: 100%; padding: 24px; }
+    input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; margin: 5px 0 12px; }
+    button { background: #2563eb; color: #fff; border: none; padding: 10px 16px; border-radius: 8px; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #475569; }
+    button.danger { background: #dc2626; }
+    .preview-box { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px; margin-bottom: 14px; text-align: center; }
+    .preview-box video { width: 220px; border-radius: 6px; transform: scaleX(-1); background: #000; }
+    .mic-meter { height: 6px; background: #334155; border-radius: 99px; overflow: hidden; margin-top: 8px; }
+    .mic-fill { height: 100%; width: 0%; background: #22c55e; }
+    .toast { position: fixed; top: 82px; left: 50%; transform: translateX(-50%); background: #dc2626; color: #fff; padding: 9px 16px; border-radius: 8px; font-weight: 600; z-index: 90; display: none; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div id="toast" class="toast"></div>
+  <div id="setupOverlay" class="overlay">
+    <div class="modal">
+      <h2 id="examTitle" style="margin-top:0;">Loading Exam...</h2>
+      <p id="examMeta" style="color:#94a3b8; font-size:14px; margin-top:0;"></p>
+      <div class="preview-box" id="preflightBox">
+        <video id="previewVideo" autoplay playsinline muted></video>
+        <div class="mic-meter"><div class="mic-fill" id="micFill"></div></div>
+        <div style="margin-top:8px; font-size:12px;" id="preflightStatus">Step 1: Click "Check Camera &amp; Mic" first.</div>
+        <button type="button" class="secondary" id="checkMediaBtn" style="margin-top:8px;">Check Camera &amp; Mic</button>
+      </div>
+      <form id="startForm">
+        <label style="font-size:13px;">Full Name</label><input type="text" id="studentName" required />
+        <label style="font-size:13px;">Email Address</label><input type="email" id="studentEmail" required />
+        <button type="submit" id="startBtn" style="width:100%;">Start Proctored Exam</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="topbar">
+    <strong id="headerTitle">Proctored Exam</strong>
+    <div class="status-group">
+      <span class="pill" id="trustPill">Trust: 100%</span>
+      <span class="pill" id="aiPill">AI: Ready</span>
+      <span class="timer" id="timer">--:--</span>
+      <button class="danger" id="finishBtn">Finish &amp; Exit</button>
+    </div>
+  </div>
+  <div class="remind-bar">IMPORTANT: Click "Submit" INSIDE the Google Form FIRST, then click "Finish &amp; Exit" at the top right.</div>
+  <div class="main"><iframe id="formFrame" title="Google Form"></iframe></div>
+  <div class="cam-pip" id="camPip" style="display:none;"><video id="webcam" autoplay playsinline muted></video><div class="cam-label">Proctoring Active</div></div>
+
+  <script type="module">
+    import { FilesetResolver, FaceDetector } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+    const sb = window.supabase.createClient(window.PROCTOR_CONFIG.SUPABASE_URL, window.PROCTOR_CONFIG.SUPABASE_ANON_KEY);
+    const testId = new URLSearchParams(location.search).get('testId');
+    let attemptId = null, settings = {}, isRunning = false, faceDetector = null, mediaStream = null, remainingSeconds = 0, lastViolationAt = {};
+    const video = document.getElementById('webcam'), previewVideo = document.getElementById('previewVideo'), toastEl = document.getElementById('toast');
+
+    function showToast(m) { toastEl.textContent = m; toastEl.style.display = 'block'; clearTimeout(window._tt); window._tt = setTimeout(() => toastEl.style.display='none', 3500); }
+    function snap() { if (!video.videoWidth) return null; const c = document.createElement('canvas'); c.width = 240; c.height = Math.round((video.videoHeight/video.videoWidth)*240); c.getContext('2d').drawImage(video,0,0,c.width,c.height); return c.toDataURL('image/jpeg', 0.48); }
+
+    async function report(type, msg, withSnap, cd = 9000) {
+      if (!isRunning || !attemptId) return;
+      if (lastViolationAt[type] && Date.now() - lastViolationAt[type] < cd) return;
+      lastViolationAt[type] = Date.now();
+      showToast('Warning: ' + msg);
+      const { data } = await sb.rpc('log_violation', { p_attempt_id: attemptId, p_type: type, p_message: msg, p_snapshot: withSnap ? snap() : null });
+      if (data?.trustScore !== undefined) document.getElementById('trustPill').textContent = `Trust: ${data.trustScore}%`;
+    }
+
+    async function loadCfg() {
+      const { data, error } = await sb.rpc('get_test_public', { p_test_id: testId });
+      if (error) return alert(error.message);
+      settings = data.settings;
+      document.getElementById('examTitle').textContent = data.title;
+      document.getElementById('headerTitle').textContent = data.title;
+      document.getElementById('examMeta').textContent = `Duration: ${data.durationMinutes} minutes${data.isActive ? '' : ' (CLOSED)'}`;
+      if (!settings.trackCamera && !settings.trackMic) document.getElementById('preflightBox').style.display = 'none';
+    }
+
+    async function getMedia() {
+      if (mediaStream) return mediaStream;
+      mediaStream = await navigator.mediaDevices.getUserMedia({ video: settings.trackCamera ? { width: 480, height: 360, facingMode: 'user' } : false, audio: settings.trackMic });
+      if (settings.trackCamera) previewVideo.srcObject = mediaStream;
+      if (settings.trackMic) {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const an = ctx.createAnalyser(); an.fftSize = 512;
+        ctx.createMediaStreamSource(mediaStream).connect(an);
+        const buf = new Uint8Array(an.frequencyBinCount); let ticks = 0;
+        setInterval(() => {
+          an.getByteFrequencyData(buf);
+          const avg = buf.reduce((a,b)=>a+b,0) / buf.length;
+          document.getElementById('micFill').style.width = Math.min(100, avg * 2) + '%';
+          if (isRunning && avg > 45) { if (++ticks >= 3) { report('HIGH_NOISE', 'Background noise/speech detected.', true, 14000); ticks = 0; } } else ticks = 0;
+        }, 700);
+      }
+      document.getElementById('preflightStatus').textContent = 'Camera & Mic Ready!';
+      document.getElementById('preflightStatus').style.color = '#4ade80';
+      return mediaStream;
+    }
+
+    document.getElementById('checkMediaBtn').onclick = () => getMedia().catch(e => alert(e.message));
+
+    async function initAI() {
+      const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm');
+      const opts = { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite', delegate: 'GPU' }, runningMode: 'VIDEO' };
+      try { faceDetector = await FaceDetector.createFromOptions(vision, opts); }
+      catch { opts.baseOptions.delegate = 'CPU'; faceDetector = await FaceDetector.createFromOptions(vision, opts); }
+      setInterval(() => {
+        if (!isRunning || !faceDetector || video.readyState < 2 || !video.videoWidth) return;
+        const c = faceDetector.detectForVideo(video, performance.now()).detections.length;
+        if (c === 0) { document.getElementById('aiPill').textContent = 'AI: No Face!'; report('NO_FACE', 'No face visible.', true, 12000); }
+        else if (c > 1) { document.getElementById('aiPill').textContent = `AI: ${c} Faces!`; report('MULTIPLE_FACES', `${c} faces detected.`, true, 12000); }
+        else document.getElementById('aiPill').textContent = 'AI: Verified';
+      }, 1500);
+    }
+
+    function startTimers() {
+      const el = document.getElementById('timer');
+      const draw = () => { el.textContent = `${String(Math.floor(remainingSeconds/60)).padStart(2,'0')}:${String(remainingSeconds%60).padStart(2,'0')}`; if (remainingSeconds <= 120) el.classList.add('warn'); };
+      draw();
+      setInterval(() => { if (!isRunning) return; remainingSeconds = Math.max(0, remainingSeconds - 1); draw(); if (remainingSeconds <= 0) finish('TIMEOUT'); }, 1000);
+      setInterval(async () => {
+        if (!isRunning || !attemptId) return;
+        const { data } = await sb.rpc('heartbeat_attempt', { p_attempt_id: attemptId });
+        if (data) { remainingSeconds = data.remainingSeconds; if (data.status === 'TIMED_OUT' || remainingSeconds <= 0) finish('TIMEOUT'); }
+      }, 90000);
+    }
+
+    async function finish(reason) {
+      if (!isRunning) return;
+      isRunning = false;
+      document.getElementById('formFrame').src = 'about:blank';
+      if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+      if (document.fullscreenElement) await document.exitFullscreen().catch(()=>{});
+      const { data } = await sb.rpc('finish_attempt', { p_attempt_id: attemptId, p_reason: reason });
+      alert(`Session closed. Trust Score: ${data?.trustScore ?? '-'}%`);
+      location.reload();
+    }
+
+    document.addEventListener('visibilitychange', () => document.hidden && settings.trackTabSwitch && report('TAB_SWITCH', 'Switched tabs.', true, 5000));
+    window.addEventListener('blur', () => setTimeout(() => document.activeElement?.tagName !== 'IFRAME' && settings.trackTabSwitch && report('WINDOW_BLUR', 'Window lost focus.', false, 6000), 150));
+    document.addEventListener('fullscreenchange', () => !document.fullscreenElement && isRunning && settings.requireFullscreen && report('FULLSCREEN_EXIT', 'Exited fullscreen.', true, 6000));
+    document.addEventListener('contextmenu', e => isRunning && e.preventDefault());
+    document.getElementById('finishBtn').onclick = () => confirm('Did you click "Submit" inside the Google Form first?') && finish('MANUAL');
+
+    document.getElementById('startForm').onsubmit = async e => {
+      e.preventDefault();
+      const btn = document.getElementById('startBtn'); btn.disabled = true; btn.textContent = 'Starting...';
+      try {
+        if (settings.trackCamera || settings.trackMic) await getMedia();
+        const { data, error } = await sb.rpc('start_or_resume_attempt', {
+          p_test_id: testId,
+          p_name: document.getElementById('studentName').value,
+          p_email: document.getElementById('studentEmail').value
+        });
+        if (error) throw new Error(error.message);
+        attemptId = data.attemptId; settings = data.settings; remainingSeconds = data.remainingSeconds;
+        document.getElementById('trustPill').textContent = `Trust: ${data.trustScore}%`;
+        if (settings.trackCamera) {
+          video.srcObject = mediaStream; document.getElementById('camPip').style.display = 'block';
+          await initAI();
+          mediaStream.getVideoTracks()[0].addEventListener('ended', () => report('CAMERA_STOPPED', 'Webcam stopped.', false, 6000));
+        }
+        if (settings.requireFullscreen) await document.documentElement.requestFullscreen?.().catch(()=>{});
+        document.getElementById('setupOverlay').style.display = 'none';
+        document.getElementById('formFrame').src = data.formUrl;
+        isRunning = true;
+        startTimers();
+      } catch (err) { alert(err.message); btn.disabled = false; btn.textContent = 'Start Proctored Exam'; }
+    };
+    loadCfg();
+  </script>
+</body>
+</html>

@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FormProctor — Instructor Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="config.js"></script>
+  <style>
+    :root { --primary: #2563eb; --bg: #f1f5f9; --card: #ffffff; --border: #e2e8f0; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: #0f172a; padding: 20px; }
+    .container { max-width: 1200px; margin: 0 auto; display: grid; gap: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; }
+    input[type="text"], input[type="url"], input[type="number"], input[type="password"], select {
+      width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px; margin-bottom: 10px; background: #fff;
+    }
+    .toggles { display: flex; flex-wrap: wrap; gap: 16px; margin: 10px 0 16px; }
+    .toggles label { display: flex; align-items: center; gap: 6px; font-weight: 500; cursor: pointer; margin: 0; }
+    button { background: var(--primary); color: #fff; border: none; padding: 9px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 13px; }
+    button.secondary { background: #e2e8f0; color: #0f172a; }
+    button.success { background: #16a34a; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .badge { padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; display: inline-block; }
+    .score-high { background: #dcfce7; color: #166534; }
+    .score-mid { background: #fef9c3; color: #854d0e; }
+    .score-low { background: #fee2e2; color: #991b1b; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+    .toolbar input, .toolbar select { width: auto; margin: 0; min-width: 180px; }
+    .evidence-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; margin-top: 12px; }
+    .evidence-item { border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: #f8fafc; font-size: 12px; }
+    .evidence-item img { width: 100%; border-radius: 6px; margin-top: 6px; }
+    .note { background: #eff6ff; border-left: 4px solid var(--primary); padding: 10px 14px; font-size: 13px; border-radius: 4px; margin-bottom: 14px; }
+    #loginGate { max-width: 400px; margin: 80px auto; }
+  </style>
+</head>
+<body>
+  <div id="loginGate" class="card">
+    <h2 style="margin-top:0;">Instructor Login</h2>
+    <form id="loginForm">
+      <label>Admin Password</label>
+      <input type="password" id="adminPwInput" required placeholder="Password you set in SQL" />
+      <button type="submit" style="width:100%;">Unlock Dashboard</button>
+    </form>
+  </div>
+
+  <div id="appContainer" class="container" style="display:none;">
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h1 style="margin:0;">FormProctor — Exam Control Center</h1>
+        <button class="secondary" onclick="logout()">Logout</button>
+      </div>
+      <div class="note" style="margin-top:14px;">
+        <strong>Google Form Checklist:</strong> Paste the full <code>https://docs.google.com/forms/d/e/.../viewform</code> URL. Turn <strong>OFF</strong> <em>"Limit to 1 response"</em> and <em>"Verified email collection"</em> in Google Forms Settings (ask for Email inside a required Short Answer question instead).
+      </div>
+      <form id="createForm">
+        <div class="grid-2">
+          <div><label>Exam Title</label><input type="text" id="title" required placeholder="e.g., Semester Final (750 Batch)" /></div>
+          <div><label>Duration (Minutes)</label><input type="number" id="duration" value="60" min="1" max="360" required /></div>
+        </div>
+        <label>Google Form URL</label>
+        <input type="url" id="formUrl" required placeholder="https://docs.google.com/forms/d/e/.../viewform" />
+        <div class="toggles">
+          <label><input type="checkbox" id="trackCamera" checked /> AI Webcam Face Detection</label>
+          <label><input type="checkbox" id="trackMic" checked /> Microphone Noise Monitor</label>
+          <label><input type="checkbox" id="trackTabSwitch" checked /> Tab / Window Switch Detection</label>
+          <label><input type="checkbox" id="requireFullscreen" checked /> Enforce Fullscreen</label>
+        </div>
+        <button type="submit">Create Proctored Exam Link</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h2 style="margin:0;">Your Exams</h2>
+        <button class="secondary" onclick="loadTests()">Refresh Stats</button>
+      </div>
+      <table>
+        <thead><tr><th>Title</th><th>Status</th><th>Stats (Total / Online / Done / Flagged)</th><th>Candidate Link</th><th>Actions</th></tr></thead>
+        <tbody id="testsBody"></tbody>
+      </table>
+    </div>
+
+    <div class="card" id="reportCard" style="display:none;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+        <h2 id="reportTitle" style="margin:0;">Candidate Monitoring</h2>
+        <div style="display:flex; gap:8px;">
+          <button class="success" id="exportCsvBtn">Export CSV</button>
+          <button class="secondary" onclick="loadAttempts()">Refresh List</button>
+        </div>
+      </div>
+      <div class="toolbar">
+        <input type="text" id="searchBox" placeholder="Search name or email..." oninput="debouncedLoad()" />
+        <select id="statusFilter" onchange="loadAttempts(0)">
+          <option value="">All Statuses</option>
+          <option value="IN_PROGRESS">In Progress</option>
+          <option value="COMPLETED">Completed</option>
+          <option value="TIMED_OUT">Timed Out</option>
+        </select>
+        <label style="display:flex; align-items:center; gap:6px; margin:0;"><input type="checkbox" id="flaggedFilter" onchange="loadAttempts(0)" /> Flagged Only (&lt;70%)</label>
+        <span id="totalMatchLabel" style="font-size:13px; color:#475569;"></span>
+      </div>
+      <table>
+        <thead><tr><th>Candidate</th><th>Status</th><th>Last Seen</th><th>Trust Score</th><th>Violations</th><th>Evidence</th></tr></thead>
+        <tbody id="attemptsBody"></tbody>
+      </table>
+      <div style="display:flex; justify-content:space-between; margin-top:12px;">
+        <button class="secondary" onclick="changePage(-1)">Previous</button>
+        <span id="pageLabel" style="font-size:13px;"></span>
+        <button class="secondary" onclick="changePage(1)">Next</button>
+      </div>
+      <div id="evidencePanel"></div>
+    </div>
+  </div>
+
+  <script>
+    const sb = window.supabase.createClient(window.PROCTOR_CONFIG.SUPABASE_URL, window.PROCTOR_CONFIG.SUPABASE_ANON_KEY);
+    let adminPw = sessionStorage.getItem('fp_pw') || '';
+    let currentTestId = null, currentOffset = 0, lastTotal = 0, searchTimer = null;
+    const pageLimit = 50;
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const baseDir = location.href.replace(/\/[^/]*$/, '/');
+
+    async function rpc(name, params) {
+      const { data, error } = await sb.rpc(name, params);
+      if (error) throw new Error(error.message);
+      return data;
+    }
+
+    async function verifyLogin(pw) {
+      const ok = await rpc('admin_login', { p_pw: pw });
+      if (!ok) return false;
+      adminPw = pw;
+      sessionStorage.setItem('fp_pw', pw);
+      document.getElementById('loginGate').style.display = 'none';
+      document.getElementById('appContainer').style.display = 'grid';
+      loadTests();
+      return true;
+    }
+
+    window.logout = () => { sessionStorage.removeItem('fp_pw'); location.reload(); };
+
+    document.getElementById('loginForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!(await verifyLogin(document.getElementById('adminPwInput').value))) alert('Wrong password.');
+    });
+
+    window.loadTests = async () => {
+      const tests = await rpc('admin_list_tests', { p_pw: adminPw });
+      document.getElementById('testsBody').innerHTML = tests.map(t => {
+        const link = `${baseDir}exam.html?testId=${encodeURIComponent(t.id)}`;
+        const badge = t.is_active ? '<span class="badge score-high">OPEN</span>' : '<span class="badge score-low">CLOSED</span>';
+        return `<tr>
+          <td><strong>${esc(t.title)}</strong><br><small>${t.duration_minutes} min</small></td>
+          <td>${badge}</td>
+          <td>Total: <b>${t.total_attempts}</b> | Online: <b style="color:#16a34a">${t.online_now}</b> | Done: <b>${t.finished_count}</b> | Flagged: <b style="color:#dc2626">${t.flagged_count}</b></td>
+          <td><input type="text" readonly value="${esc(link)}" onclick="this.select()" style="margin:0;padding:6px"></td>
+          <td style="white-space:nowrap">
+            <button class="secondary" onclick="navigator.clipboard.writeText('${esc(link)}');alert('Copied!')">Copy</button>
+            <button class="secondary" onclick="toggleTest('${esc(t.id)}')">${t.is_active ? 'Close' : 'Open'}</button>
+            <button onclick="openReport('${esc(t.id)}','${esc(t.title)}')">Monitor</button>
+          </td></tr>`;
+      }).join('') || '<tr><td colspan="5">No exams yet.</td></tr>';
+    };
+
+    window.toggleTest = async id => { await rpc('admin_toggle_test', { p_pw: adminPw, p_test_id: id }); loadTests(); };
+
+    window.openReport = (id, title) => {
+      currentTestId = id; currentOffset = 0;
+      document.getElementById('reportCard').style.display = 'block';
+      document.getElementById('reportTitle').textContent = `Monitoring: ${title}`;
+      document.getElementById('evidencePanel').innerHTML = '';
+      document.getElementById('exportCsvBtn').onclick = () => exportCsv(id, title);
+      loadAttempts(0);
+    };
+
+    window.debouncedLoad = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadAttempts(0), 250); };
+    window.changePage = dir => { const n = currentOffset + dir * pageLimit; if (n >= 0 && n < lastTotal) loadAttempts(n); };
+
+    window.loadAttempts = async (forced) => {
+      if (!currentTestId) return;
+      if (typeof forced === 'number') currentOffset = forced;
+      const data = await rpc('admin_list_attempts', {
+        p_pw: adminPw, p_test_id: currentTestId,
+        p_search: document.getElementById('searchBox').value,
+        p_status: document.getElementById('statusFilter').value,
+        p_flagged_only: document.getElementById('flaggedFilter').checked,
+        p_limit: pageLimit, p_offset: currentOffset
+      });
+      lastTotal = data.total;
+      document.getElementById('totalMatchLabel').textContent = `Showing ${data.attempts.length} of ${data.total}`;
+      document.getElementById('pageLabel').textContent = `Page ${Math.floor(currentOffset/pageLimit)+1} of ${Math.max(1, Math.ceil(data.total/pageLimit))}`;
+      document.getElementById('attemptsBody').innerHTML = data.attempts.map(a => {
+        const cls = a.trust_score >= 80 ? 'score-high' : a.trust_score >= 50 ? 'score-mid' : 'score-low';
+        return `<tr>
+          <td><strong>${esc(a.student_name)}</strong><br><small>${esc(a.student_email)}</small></td>
+          <td>${esc(a.status)}</td>
+          <td>${new Date(a.last_seen_at).toLocaleTimeString()}</td>
+          <td><span class="badge ${cls}">${a.trust_score}%</span></td>
+          <td>${a.violation_count}</td>
+          <td><button class="secondary" onclick="inspectAttempt('${esc(a.id)}')">Inspect</button></td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="6">No candidates found.</td></tr>';
+    };
+
+    window.inspectAttempt = async id => {
+      const data = await rpc('admin_get_violations', { p_pw: adminPw, p_attempt_id: id });
+      const panel = document.getElementById('evidencePanel');
+      if (!data.violations.length) { panel.innerHTML = `<h3>${esc(data.attempt.student_name)}: Clean Session</h3>`; return; }
+      panel.innerHTML = `<h3>Timeline: ${esc(data.attempt.student_name)}</h3><div class="evidence-grid">` +
+        data.violations.map(v => `<div class="evidence-item"><b>${esc(v.type)}</b><br><small>${new Date(v.created_at).toLocaleTimeString()}</small><br>${esc(v.message)}${v.snapshot_data ? `<img src="${v.snapshot_data}" loading="lazy"/>` : ''}</div>`).join('') + '</div>';
+    };
+
+    async function exportCsv(testId, title) {
+      const rows = await rpc('admin_export_attempts', { p_pw: adminPw, p_test_id: testId });
+      const cell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+      const lines = [['Name','Email','Status','Trust Score (%)','Violations','Tab Switches','Window Blurs','Fullscreen Exits','No Face','Multi Face','Noise','Started','Finished'].map(cell).join(',')];
+      rows.forEach(r => lines.push([r.student_name,r.student_email,r.status,r.trust_score,r.violation_count,r.tab_switches,r.window_blurs,r.fullscreen_exits,r.no_face_flags,r.multi_face_flags,r.noise_flags,r.started_at,r.finished_at].map(cell).join(',')));
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+      a.download = `${title.replace(/[^a-z0-9]/gi,'_')}_report.csv`;
+      a.click();
+    }
+
+    document.getElementById('createForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      await rpc('admin_create_test', {
+        p_pw: adminPw,
+        p_title: document.getElementById('title').value,
+        p_form_url: document.getElementById('formUrl').value,
+        p_duration: Number(document.getElementById('duration').value),
+        p_settings: {
+          trackCamera: document.getElementById('trackCamera').checked,
+          trackMic: document.getElementById('trackMic').checked,
+          trackTabSwitch: document.getElementById('trackTabSwitch').checked,
+          requireFullscreen: document.getElementById('requireFullscreen').checked
+        }
+      });
+      e.target.reset();
+      loadTests();
+    });
+
+    if (adminPw) verifyLogin(adminPw);
+  </script>
+</body>
+</html>
