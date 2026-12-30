@@ -1,4 +1,4 @@
 window.PROCTOR_CONFIG = {
-  SUPABASE_URL: "https://YOUR_PROJECT_ID.supabase.co",
-  SUPABASE_ANON_KEY: "YOUR_SUPABASE_ANON_KEY"
+  SUPABASE_URL: "https://xgtlfymrksrlutbjmzjq.supabase.co",
+  SUPABASE_ANON_KEY: "sb_publishable_84ovs0TwxRdFtzix2QLLnw_CoYKcGy3"
 };
